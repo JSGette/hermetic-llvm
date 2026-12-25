@@ -19,6 +19,12 @@ def declare_training(
     tags = kwargs.get("tags") or []
     collect_profiles(
         name = name + "_collect",
+        # Do not expose adjacent tools in MinGW SDKs: CreateProcess can select
+        # an incomplete compiler next to the executable before searching PATH.
+        include_runtime_files = select({
+            Label("//platforms/config:windows_msvc"): True,
+            "//conditions:default": False,
+        }),
         program = program,
         library = library,
         workloads = workloads,

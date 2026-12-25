@@ -1,0 +1,19 @@
+# Ninja v1.13.1's Windows sources, following its CMakeLists.txt. The checked-in
+# generated lexers avoid introducing a re2c or CMake dependency.
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["src/*.cc", "src/*.h", "src/third_party/**/*.h", "src/third_party/**/*.hpp", "src/getopt.c"],
+        exclude = [
+            "src/*_test.cc",
+            "src/*_perftest.cc",
+            "src/*.in.cc",
+            "src/*-posix.cc",
+            "src/browse.cc",
+            "src/hash_collision_bench.cc",
+            "src/test.cc",
+            "src/test.h",
+        ],
+    ),
+    visibility = ["//visibility:public"],
+)
