@@ -1,0 +1,224 @@
+load("@bazel_features//:features.bzl", "bazel_features")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@llvm//rules/experimental:llvm_fdo_profile.bzl", "llvm_fdo_profile")
+load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load(":fixtures.bzl", "adjacent_compiler", "mapped_data", "mingw_training_inputs_test", "msvc_training_inputs_test", "sdk")
+
+exports_files(["ninja.BUILD.bazel"])
+
+_SUPPORTED = bazel_features.toolchains.has_use_target_platform_constraints
+
+_MSVC = [
+    "@platforms//os:windows",
+    "@llvm//constraints/windows/abi:msvc",
+] if _SUPPORTED else ["@platforms//:incompatible"]
+
+_MINGW = [
+    "@platforms//os:windows",
+    "@platforms//cpu:x86_64",
+    "@llvm//constraints/windows/abi:gnu",
+] if _SUPPORTED else ["@platforms//:incompatible"]
+
+cc_binary(
+    name = "bin/runtime.dll",
+    srcs = ["runtime.c"],
+    linkshared = True,
+    tags = ["manual"],
+    target_compatible_with = _MSVC,
+)
+
+copy_to_directory(
+    name = "asset_tree",
+    srcs = ["asset.txt"],
+    out = "assets",
+    root_paths = ["."],
+    tags = ["manual"],
+)
+
+[
+    write_file(
+        name = name,
+        out = "mapped/" + name + ".txt",
+        content = ["42"],
+        tags = ["manual"],
+    )
+    for name in [
+        "symlink",
+        "root",
+    ]
+]
+
+mapped_data(
+    name = "aliases",
+    root_symlink = ":root",
+    root_symlink_name = "root_alias.txt",
+    symlink = ":symlink",
+    symlink_name = "mapped_alias.txt",
+    tags = ["manual"],
+)
+
+cc_binary(
+    name = "bin/trainer",
+    srcs = ["trainer.c"],
+    data = [
+        "asset.txt",
+        ":aliases",
+        ":asset_tree",
+        ":bin/runtime.dll",
+    ],
+    tags = ["manual"],
+    target_compatible_with = _MSVC,
+)
+
+llvm_workload(
+    name = "msvc_workload",
+    data = ["workload.txt"],
+    tags = ["manual"],
+)
+
+llvm_fdo_profile(
+    name = "msvc_ir",
+    program = ":bin/trainer",
+    tags = ["manual"],
+    target_compatible_with = _MSVC,
+    workloads = [":msvc_workload"],
+)
+
+llvm_fdo_profile(
+    name = "msvc_cs",
+    base_profile = ":msvc_ir",
+    program = ":bin/trainer",
+    tags = ["manual"],
+    target_compatible_with = _MSVC if bazel_features.cc.supports_starlarkified_toolchains else ["@platforms//:incompatible"],
+    workloads = [":msvc_workload"],
+)
+
+[
+    msvc_training_inputs_test(
+        name = name + "_inputs_test",
+        absent_source = ["fdo/windows/asset.txt"],
+        executable_suffix = "/bin/trainer.exe",
+        input_suffixes = ["/workload.txt"],
+        mapped = [
+            "/mapped/root.txt",
+            "/mapped/symlink.txt",
+        ],
+        present = [
+            "/assets",
+            "/bin/runtime.dll",
+            "/mapped/root.txt",
+            "/mapped/symlink.txt",
+        ],
+        tags = [
+            "analysis",
+            "manual",
+        ],
+        target_compatible_with = [] if _SUPPORTED else ["@platforms//:incompatible"],
+        target_under_test = ":" + name,
+    )
+    for name in ([
+        "msvc_ir",
+        "msvc_cs",
+    ] if bazel_features.cc.supports_starlarkified_toolchains else ["msvc_ir"])
+]
+
+cc_binary(
+    name = "compiler_probe",
+    srcs = ["compiler_probe.c"],
+    features = [
+        "-fdo_instrument",
+        "-cs_fdo_instrument",
+    ],
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+)
+
+adjacent_compiler(
+    name = "incomplete_compiler",
+    compiler = ":compiler_probe",
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+)
+
+mapped_data(
+    name = "mapped_sdk",
+    symlink = ":incomplete_compiler",
+    symlink_name = "install/bin/clang.exe",
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+)
+
+sdk(
+    name = "complete_sdk",
+    compiler = ":compiler_probe",
+    env = "sdk.env",
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+)
+
+# A single file label is needed by llvm_workload's $(execpath ...) expansion.
+filegroup(
+    name = "environment_file",
+    srcs = [":sdk.env"],
+    tags = ["manual"],
+)
+
+cc_binary(
+    name = "bin/ninja",
+    srcs = ["@fdo_ninja//:sources"],
+    data = [":mapped_sdk"],
+    defines = [
+        "NOMINMAX",
+        "_WIN32_WINNT=0x0601",
+        "__USE_MINGW_ANSI_STDIO=1",
+    ],
+    features = ["-layering_check"],
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+)
+
+llvm_workload(
+    name = "mingw_workload",
+    args = [
+        "-t",
+        "msvc",
+        "-e",
+        "$(execpath :environment_file)",
+        "--",
+        "clang.exe",
+    ],
+    data = [
+        ":complete_sdk",
+        ":environment_file",
+    ],
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+)
+
+llvm_fdo_profile(
+    name = "mingw_ninja_ir",
+    program = ":bin/ninja",
+    tags = ["manual"],
+    target_compatible_with = _MINGW,
+    workloads = [":mingw_workload"],
+)
+
+mingw_training_inputs_test(
+    name = "mingw_ninja_inputs_test",
+    absent = ["/bin/clang.exe"],
+    executable_suffix = "/bin/ninja.exe",
+    input_suffixes = [
+        "/install/bin/clang.exe",
+        "/install/x86_64-w64-mingw32/include/stdio.h",
+        "/sdk.env",
+    ],
+    mapped = ["/bin/clang.exe"],
+    tags = [
+        "analysis",
+        "manual",
+    ],
+    target_compatible_with = [] if _SUPPORTED else ["@platforms//:incompatible"],
+    target_under_test = ":mingw_ninja_ir",
+)

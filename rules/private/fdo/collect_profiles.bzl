@@ -40,6 +40,19 @@ def _collect_profiles_impl(ctx):
         if library.label not in program[_TargetInfo].libraries:
             fail("%s must list %s in dynamic_deps" % (program.label, library.label))
 
+    # MSVC programs can load DLLs and assets relative to the executable.
+    # Share their physical inputs across workloads, including mapped runfiles.
+    runtime_files = None
+    if ctx.attr.include_runtime_files:
+        runfiles = program[DefaultInfo].default_runfiles
+        if runfiles:
+            links = runfiles.symlinks.to_list() + runfiles.root_symlinks.to_list()
+            runtime_files = depset([
+                f
+                for f in runfiles.files.to_list() + [link.target_file for link in links]
+                if not f.is_source and f != ctx.executable.program
+            ])
+
     # Keep images separate (%m). Temporal profiles cannot merge at runtime,
     # so separate processes of the same image must also write distinct files.
     temporal = not ctx.attr.native_base_profile and ctx.attr._instrumentation[BuildSettingInfo].value == "ir_temporal"
@@ -58,7 +71,7 @@ def _collect_profiles_impl(ctx):
         args.add_all(workload.args, expand_directories = False)
         ctx.actions.run(
             executable = ctx.executable.program,
-            inputs = workload.inputs,
+            inputs = depset(transitive = [workload.inputs, runtime_files]) if runtime_files else workload.inputs,
             outputs = [directory],
             arguments = [args],
             # Keep training unmapped until Bazel can map paths in action env.
@@ -73,6 +86,7 @@ def _collect_profiles_impl(ctx):
 collect_profiles = rule(
     implementation = _collect_profiles_impl,
     attrs = {
+        "include_runtime_files": attr.bool(),
         "library": attr.label(cfg = instrument, aspects = [fdo_target]),
         "native_base_profile": attr.label(),
         "program": attr.label(

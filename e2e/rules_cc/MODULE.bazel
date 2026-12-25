@@ -36,3 +36,14 @@ register_toolchains("@llvm_toolchains//:all")
 
 # Bump transitive zlib version to avoid genrules.
 bazel_dep(name = "zlib", version = "1.3.1.bcr.8")
+
+# Use unmodified Ninja's Windows msvc helper in the MinGW training regression.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "fdo_ninja",
+    build_file = "//fdo/windows:ninja.BUILD.bazel",
+    sha256 = "f0055ad0369bf2e372955ba55128d000cfcc21777057806015b45e4accbebf23",
+    strip_prefix = "ninja-1.13.1",
+    url = "https://github.com/ninja-build/ninja/archive/refs/tags/v1.13.1.tar.gz",
+)
